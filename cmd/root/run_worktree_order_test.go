@@ -196,6 +196,48 @@ func initTestRepo(t *testing.T) string {
 	return dir
 }
 
+// A harness is another program, started from the process's directory, which
+// --worktree leaves in the user's checkout.
+func TestHarnessEditsWorktreeNotCheckout(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell script")
+	}
+	repo := initTestRepo(t)
+	t.Chdir(repo)
+	t.Setenv("TELEMETRY_ENABLED", "false")
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(`#!/bin/sh
+pwd -P >> "${0%/*}/cwd"
+echo "$2" >> edited.txt
+echo '{"type":"thread.started","thread_id":"thread-123"}'
+echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+`), 0o700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	agentFile := filepath.Join(bin, "agent.yaml")
+	require.NoError(t, os.WriteFile(agentFile, []byte("agents:\n  root:\n    harness:\n      type: codex\n"), 0o600))
+	dataDir, err := filepath.EvalSymlinks(otelDataDir(t))
+	require.NoError(t, err)
+	run := func(args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		err := Execute(t.Context(), strings.NewReader(""), &out, &out, append([]string{"--data-dir", dataDir, "run", "--exec"}, args...)...)
+		require.NoError(t, err, out.String())
+	}
+
+	run("--worktree=feature", agentFile, "first")
+	run("--session", "-1", agentFile, "second")
+	run("--session", "-1", "--worktree=other", agentFile, "third")
+
+	cwds, err := os.ReadFile(filepath.Join(bin, "cwd"))
+	require.NoError(t, err)
+	feature, other := filepath.Join(dataDir, "worktrees", "feature"), filepath.Join(dataDir, "worktrees", "other")
+	assert.Equal(t, []string{feature, feature, other}, strings.Split(strings.TrimSpace(string(cwds)), "\n"))
+	assert.NoFileExists(t, filepath.Join(repo, "edited.txt"))
+	edited, err := os.ReadFile(filepath.Join(feature, "edited.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "--json\nresume\n", string(edited))
+}
+
 func TestPrintWorktreeStatusWarnings(t *testing.T) {
 	var out bytes.Buffer
 	printWorktreeStatus(cli.NewPrinter(&out), &worktree.Worktree{Dir: "checkout", Branch: "branch", Warnings: []string{"one", "two"}})

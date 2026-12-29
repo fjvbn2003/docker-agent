@@ -1113,6 +1113,10 @@ func (f *runExecFlags) createLocalRuntimeAndSession(ctx context.Context, loadRes
 			}
 			sess.HideToolResults = req.HideToolResults
 			session.WithAgentLimits(agt)(sess)
+			if f.worktree || f.worktreePR != "" {
+				// The session continues in the worktree this run created.
+				sess.WorkingDir = req.WorkingDir
+			}
 
 			// Apply any stored model overrides from the session
 			applyStoredModelOverrides(ctx, localRt, sess)
